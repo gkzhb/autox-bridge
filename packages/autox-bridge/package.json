@@ -51,6 +51,7 @@
     "test:types": "tsc -p tsconfig.test.json"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@types/node": "^20.19.43",
     "@types/ws": "^8.18.1",
     "archiver": "^7.0.1",

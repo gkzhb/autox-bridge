@@ -83,6 +83,23 @@ export function buildProgram() {
         process.removeListener('SIGINT', stop); process.removeListener('SIGTERM', stop);
       }
     });
+  program.command('mcp').description('Serve stateless MCP Streamable HTTP at /mcp; does not start/stop bridge')
+    .option('--host <address>', 'MCP bind address (numeric loopback only)', '127.0.0.1')
+    .option('--port <port>', 'MCP HTTP port', integer, 9319)
+    .addOption(new Option('--mcp-token <token>', 'MCP bearer token (prefer AUTOX_MCP_TOKEN; distinct from bridge token)').default(process.env.AUTOX_MCP_TOKEN ?? '', '[redacted]'))
+    .action(async (options: { host: string; port: number; mcpToken: string }) => {
+      const { startMcpHttp } = await import('./mcp.js');
+      const server = await startMcpHttp({ ...program.opts<GlobalOptions>(), ...options });
+      let resolveStop!: () => void;
+      const stopped = new Promise<void>(resolve => { resolveStop = resolve; });
+      const stop = () => { void server.stop().catch(error => { console.error(errorMessage(error)); process.exitCode = 1; }).finally(resolveStop); };
+      process.once('SIGINT', stop); process.once('SIGTERM', stop);
+      try { print({ transport: 'streamable-http', url: server.url, stateless: true }); await stopped; }
+      finally {
+        await server.stop();
+        process.removeListener('SIGINT', stop); process.removeListener('SIGTERM', stop);
+      }
+    });
   program.command('status').description('Bridge state and connection addresses').action(async () => print(await client().request('/v1/status')));
   program.command('devices').alias('list').description('List attached AutoX devices').action(async () => print(await client().request('/v1/devices')));
   program.command('shutdown').description('Stop bridge, ADB tracking and device sessions').action(() => action({ action: 'shutdown' }));

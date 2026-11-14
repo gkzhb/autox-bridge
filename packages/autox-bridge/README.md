@@ -164,6 +164,18 @@ console.log(await client.request('/v1/devices'));
 
 导出 `DeviceSession`、`packageProject`、`createProject`、`AdbManager`，以及 `autox-bridge/protocol` 中的报文辅助函数。API 文档见 [docs/protocol.md](docs/protocol.md)。
 
+## MCP Streamable HTTP
+
+独立前台入口 `autox mcp` 通过官方 MCP SDK 将本包 CLI 能力暴露在 **`http://127.0.0.1:9319/mcp`**，复用现有 bridge，不混入独立 phonectl。默认且仅允许回环监听；支持可选的独立 `AUTOX_MCP_TOKEN`、严格 Host/Origin/参数校验与退出清理。
+
+```sh
+# 从 monorepo 根目录；先构建，复用已经运行的 bridge
+pnpm --filter autox-bridge run build
+node packages/autox-bridge/bin/autox-bridge.js --url http://127.0.0.1:9318 mcp
+```
+
+启动参数、客户端配置、权限/路径边界、结构化返回与错误，以及包括生命周期和流式命令限制在内的 **CLI → MCP 完整覆盖表**，见 [MCP 使用说明](docs/mcp.md)。`sent` 依旧不代表设备执行成功；无限日志流映射为带 since 游标的有限快照，不提供任意宿主 shell 工具。
+
 ## 运行与安全
 
 两个端口用途不同：
