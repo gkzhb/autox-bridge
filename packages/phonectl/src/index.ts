@@ -7,6 +7,8 @@ import {executeHttp} from './autox-http.js';
 export {installHttp} from './autox-http.js';
 export {installAutoX} from './autox.js';
 export { status } from './status.js';
+export {runScript, scriptStatus} from './script.js';
+export type {ScriptOptions, ScriptResult, ScriptEngine, ScriptRuntime} from './script.js';
 export type { StatusOptions } from './status.js';
 
 export class PhoneError extends Error {

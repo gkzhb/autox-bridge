@@ -5,6 +5,7 @@ Termux **本地**手机控制 CLI 核心（0.1.0），不自带电脑端 SSH 客
 ## 当前范围
 
 - `--help` / `--version`。
+- `script run --engine rhino|node --file <path>` 或 `--script <text>`：任意原生 AutoX JS，默认 Rhino；严格二选一，单文件原样执行，不依赖 Shizuku/rish/HTTP。默认有界等待与真实原生生命周期收据，支持 `--no-wait` / `script status <requestId>`；[接口、清理和安全边界](docs/autox-scripts.md)。
 - `status`：只读查询设备型号/Android、Termux 身份与环境、rish 文件是否存在、AutoX 包是否可观察。**不调用 rish、不启动 AutoX、不申请权限、不唤醒屏幕**。无法确定的授权/运行/入口状态返回 `unknown`，查询不到型号返回 `null`。
 - `exec --as termux -- <argv...>`：本地直接 argv 执行，不经 shell 拼接，保留输出及命令退出码。
 - `exec -- <argv...>`：默认 Android shell 身份（UID2000），HTTP 优先，仅确定尚未提交执行时才 fallback 到已有 rish；不自动启动 HTTP/AutoX/Shizuku。`--as shell` 保留为同义显式身份选择。
@@ -57,9 +58,9 @@ Termux/rish 默认 stdout+stderr 上限 1 MiB，API 可调至最多 4 MiB；auto
 
 ## AutoX 范围与未支持项
 
-**本版未实现** `script run`、`task inspect`、`task logs` 或取消；也没有 push/pull、电脑端 SSH、守护进程、重启恢复或屏幕解锁。
+**本版已实现** 独立 `script run` / `script status`，用法见 [任意 AutoX 脚本](docs/autox-scripts.md)。未实现 `task inspect`、`task logs` 或取消；也没有 push/pull、电脑端 SSH、守护进程、重启恢复或屏幕解锁。
 
-固定 runner 仅执行请求中的 Shizuku shell 命令，不执行用户提供的任意 AutoX JS。请求含 version、唯一 requestId/attempt、deadline、输出限额和明确 argv/shell 模式；成功读取校验后尽早删除，runner 与客户端 finally 仅清理本次请求。Intent 受理不是完成。超时撤销本次私有 pending 并清理公共请求，但不证明 Android 命令已停止，保留单飞隔离锁并拒绝后续并发；不提供自动重试或 stop-all 取消。
+旧 Shizuku 固定 runner 仅执行请求中的 Shizuku shell 命令；任意 AutoX JS 使用新的独立 script runner，不改变旧协议。请求含 version、唯一 requestId/attempt、deadline、输出限额和明确 argv/shell 模式；成功读取校验后尽早删除，runner 与客户端 finally 仅清理本次请求。Intent 受理不是完成。超时撤销本次私有 pending 并清理公共请求，但不证明 Android 命令已停止，保留单飞隔离锁并拒绝后续并发；不提供自动重试或 stop-all 取消。
 
 结果附 `execution.command`、quoting 后的 `userCommand` 和实际 `shizuku()` 使用的完整 `executedCommand`，与客户端私有预期严格比对。防止无意串任务/改写，不防可篡改 runner 伪造回显。切勿提交秘密或敏感参数；不能将公共文件删除等同安全擦除。
 

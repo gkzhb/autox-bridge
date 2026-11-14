@@ -77,7 +77,7 @@ pnpm run pack:phonectl   # 根目录产物 phonectl-0.1.0.tgz
 pnpm run audit:packs
 ```
 
-`phonectl` 当前是核心切片；AutoX script/task 命令未实现，不会静默把用户脚本放到公共存储。
+`phonectl script run --engine rhino|node --file <path>` / `--script <text>` 已支持任意原生 AutoX JS，默认 Rhino、单文件原样执行；另有 `--no-wait` 和 `script status <requestId>`。不需要 Shizuku/rish/HTTP。用户源码会临时复制到已授权的 `/sdcard/phonectl/` 公共目录，目标引擎销毁后清理；超时不等于取消，不自动重跑。单文件依赖、真实完成收据与公共源码安全边界见 [脚本文档](packages/phonectl/docs/autox-scripts.md)。未提供通用 task logs/取消。
 
 ## 后续新增 npm 包
 
