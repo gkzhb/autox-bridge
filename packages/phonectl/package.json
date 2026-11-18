@@ -37,6 +37,8 @@
     "prepack": "pnpm run check && pnpm test"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.2",
     "commander": "^13.1.0"
   },
   "devDependencies": {

@@ -1,6 +1,6 @@
 # phonectl
 
-Termux **本地**手机控制 CLI 核心（0.1.0），不自带电脑端 SSH 客户端、不 SSH 回自身，不依赖 autox-bridge、ADB 或 WebSocket，不启动网络监听。电脑可以通过既有 SSH 调用手机上的命令。
+Termux **本地**手机控制 CLI 核心（0.1.0），不自带电脑端 SSH 客户端、不 SSH 回自身，不依赖 autox-bridge、ADB 或 WebSocket；普通命令不启动网络监听，显式 `mcp` 才运行独立 MCP HTTP 服务。电脑可以通过既有 SSH 调用手机上的命令。
 
 ## 当前范围
 
@@ -14,7 +14,7 @@ Termux **本地**手机控制 CLI 核心（0.1.0），不自带电脑端 SSH 客
 - **实验性 AutoX Node HTTP 后端**：`http-install` 安装短时 `.mjs` 回环服务，手动 Intent 启动并私有配对后，使用 `exec/shell --as shell --backend autox-http`。Node Java异步桥接直接执行Shizuku，所有HTTP接口Bearer鉴权；也可用 `--backend autox-http` 禁用 fallback、强制 HTTP。
 - **实验性显式 AutoX 后端**：`exec/shell --as shell --backend autox`；先运行 `autox-install` 安装固定 runner。用户已接受临时请求放 `/sdcard/phonectl/` 的风险，结果回传 Termux 私有目录；不同于认证安全通道。恢复诊断后已完成一轮4项API与2项CLI串行真机验收，请求均已清理；此前有超时记录，长时间/并发/后台稳定性未验收，超时仍 fail-closed 隔离。
 
-**当前真机限制：**iQOO Z1 的无 PTY rish 历史探针复现输出流向变化、stderr marker 缺失和 `exit 7` 外层返回 0。当前适配已将 rish 外层 stdout/stderr 按 Node 事件抵达顺序合并后解析身份/结果帧；这不恢复缺失字节，也不保证跨 pipe 的原始全局顺序。结果帧内命令的 stdout/stderr 仍分开，Termux 后端不合并；退出码 framing 本轮未改。缺身份或完整结果时仍明确失败，不以 rish 外层 0 伪造成功。本轮强制 rish `id -u` 和 HTTP 关闭后 auto→rish `id -u` 均成功（UID2000、实际 backend rish），但不等于双流/非零/长期稳定性全量验收通过；不自动修改配置、授权或启动服务。
+**当前真机限制：**iQOO Z1 的无 PTY rish 历史探针复现输出流向变化、stderr marker 缺失和 `exit 7` 外层返回 0。后续 screen 实测确认按 Node 双管道事件抵达顺序合并仍会损坏帧；现改为先生成完整文件回执、单 writer 输出，并严格校验字节数/SHA256/base64/UTF-8，损坏则明确报错而不冒充成功。结果帧内命令的 stdout/stderr 仍分开，Termux 后端不合并；退出码 framing 本轮未改。缺身份或完整结果时仍明确失败，不以 rish 外层 0 伪造成功。本轮强制 rish `id -u` 和 HTTP 关闭后 auto→rish `id -u` 均成功（UID2000、实际 backend rish），但不等于双流/非零/长期稳定性全量验收通过；不自动修改配置、授权或启动服务。
 
 ## 在仓库根目录开发
 
@@ -44,13 +44,43 @@ pnpm run pack:phonectl
 
 `pnpm phonectl` 直接运行构建产物，不改变当前工作目录，因此本地相对参数以调用目录解释。`node packages/phonectl/bin/phonectl.js ...` 等价。安装后的 `phonectl` 不需要 TS 加载器。
 
+## 当前 Termux 用户全局安装（仓库链接）
+
+先构建，然后将包链接到当前 Termux 应用用户的全局 prefix；不是 Android root 或其他主机的全局安装，不需要 sudo：
+
+```sh
+cd ~/gitrep/autox-bridge
+pnpm --filter phonectl run build
+npm install --global --prefix "$PREFIX" --ignore-scripts --offline --no-audit --no-fund "$PWD/packages/phonectl"
+command -v phonectl
+phonectl --version
+phonectl script run --help
+```
+
+此 npm 本地目录安装创建链接，bin 通常是 `$PREFIX/bin/phonectl`（Termux 已有 PATH），指向本仓库 `packages/phonectl/bin/phonectl.js`。依赖由仓库 pnpm node_modules 解析，不下载/升级全局依赖、不自动运行生命周期，也不启动 AutoX。因此必须保留仓库、依赖和 `dist/`；源码变更后重新构建，移动/删除仓库会让链接失效。无设备副作用的版本/帮助输出可用于验证新入口，版本号相同不证明包含新命令，还应检查 `script run --help` 的 rhino/node 参数。
+
+安装 phonectl **不会安装 autox**。本包现有独立的 `phonectl mcp`，包括原生 `script run/status`；它不同于另一个包的 [autox-bridge MCP](../autox-bridge/docs/mcp.md)，不通过 bridge 转发。pnpm 全局链接若提示 PATH 或需要清空其他全局依赖，不应无条件确认；可使用上述现有用户 prefix，避免修改 shell 配置或重建其他全局工具。
+
+## 独立 phonectl MCP 与结构化控制
+
+**`phonectl mcp`** 直接暴露本包 API，不需要 autox-bridge 或设备 WebSocket。默认 `http://127.0.0.1:9320/mcp`；`--host 0.0.0.0` 必须提供独立 `PHONECTL_MCP_TOKEN`，仅用于可信 LAN/VPN 或 TLS 代理之后。原生 Rhino/Node script run/status、exec/shell、状态/显式安装接口，以及新增 screen/UI XML/tap/swipe/ASCII text/有限按键构成 13 个工具。
+
+```sh
+phonectl mcp --help
+phonectl mcp                       # 前台回环服务，不启动设备后端
+# LAN：先通过安全环境设置 PHONECTL_MCP_TOKEN，再运行
+# phonectl mcp --host 0.0.0.0 --port 9320
+```
+
+新增公开业务 API 为 `screenState`、`uiHierarchy`、`inputAction`（默认已有 rish/Shizuku；非 AutoX 原生脚本路径）。输入要求观察到未锁定且亮屏，不自动唤醒/解锁；命令退出仍需再次观察 UI 验证目的。客户端配置、CLI 覆盖、前置权限与限额见 [独立 MCP 文档](docs/mcp.md)。这些新增控制组合未做真实手机动作验收。
+
 ## 结果与错误契约
 
 `--json` 应放在命令之前；stdout 只输出一份 `{ok,result}` 或 `{ok:false,error:{code,message,details?}}`。工具诊断放 stderr；命令自己的 stdout/stderr 在 JSON `result` 字段内。普通 exec 模式直接写回各输出流。输出按 UTF-8 文本解码，不提供二进制管道或交互 stdin/TTY。
 
 `ok:true` 表示拿到了命令结果，**不表示命令退出码为 0**；CLI 退出码沿用命令 `exitCode`。工具错误退出 1，与结果内命令退出码区分。`exec` 必须显式使用 `--` 分隔参数，NUL 和空 executable 拒绝。
 
-CLI 默认超时 30000ms。默认 auto/强制 HTTP 的 `--timeout` 为 1..60000ms、输出默认/最多16KiB；Termux、rish 和文件型 AutoX 超时为1..3600000ms。下面的进程终止及输出文件说明针对 Termux/rish；HTTP 细节见专门文档。超时 CLI 退出 124，`timedOut:true, completion:"unconfirmed"`。超时会终止本工具持有的直接子进程，但**不证明后代或 Android 远端进程已停止**，不会自动重试。shell 后端启动与结果传输最多另留 2 秒；没有身份/完整结果时返回工具错误，而不是伪造命令成功。命令正常返回 124/137 时 shell 后端也保守标为未确认，不能精确区分其主动返回和后端 timeout。
+CLI 默认超时 30000ms。默认 auto/强制 HTTP 的 `--timeout` 为 1..60000ms、输出默认/最多16KiB；Termux、rish 和文件型 AutoX 超时为1..3600000ms。下面的进程终止及输出文件说明针对 Termux/rish；HTTP 细节见专门文档。超时 CLI 退出 124，`timedOut:true, completion:"unconfirmed"`。超时会终止本工具持有的直接子进程，但**不证明后代或 Android 远端进程已停止**，不会自动重试。rish 启动、身份和结果传输计入该次 timeout，不再额外添加 2 秒；没有身份/完整结果时返回工具错误，而不是伪造命令成功。结构化 MCP 控制还会将预检/后续命令共用同一个整体预算，详见 [MCP 诊断说明](docs/mcp.md#screenrish-诊断与回执完整性)。命令正常返回 124/137 时 shell 后端也保守标为未确认，不能精确区分其主动返回和后端 timeout。
 
 Termux/rish 默认 stdout+stderr 上限 1 MiB，API 可调至最多 4 MiB；auto 即使 fallback 到 rish，也先按 HTTP 的16KiB和60秒上限校验，不能借 fallback 绕过参数校验。超出返回 `OUTPUT_LIMIT`，不承诺后代终止。shell 后端在 shell-owned `/data/local/tmp/phonectl.<随机>` 目录捕获输出（0700，文件0600），有限额/超时并尝试按所有权清理；后端进程崩溃或被系统杀死可能留下该目录，不自动扫描或广泛清理。它只存命令输出，不存 argv/凭据。
 
