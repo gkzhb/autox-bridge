@@ -166,7 +166,7 @@ console.log(await client.request('/v1/devices'));
 
 ## MCP Streamable HTTP
 
-独立前台入口 `autox mcp` 通过官方 MCP SDK 将本包 CLI 能力暴露在 **`http://127.0.0.1:9319/mcp`**，复用现有 bridge，不混入独立 phonectl。默认且仅允许回环监听；支持可选的独立 `AUTOX_MCP_TOKEN`、严格 Host/Origin/参数校验与退出清理。
+独立前台入口 `autox mcp` 通过官方 MCP SDK 将本包 CLI 能力暴露在 **`http://127.0.0.1:9319/mcp`**，复用现有 bridge，不混入独立 phonectl。默认回环监听；`mcp --host 0.0.0.0` 可开放所有 IPv4 接口，但必须提供独立 `AUTOX_MCP_TOKEN`，仅用于可信 LAN/VPN 或 TLS 代理之后。严格数字 IP Host/Origin/参数校验与退出清理保持开启。
 
 ```sh
 # 从 monorepo 根目录；先构建，复用已经运行的 bridge

@@ -216,7 +216,9 @@ function request(url, { method = 'POST', headers = {}, body = '{}' } = {}) {
 }
 
 test('HTTP security, protocol validation, bounded bodies and stop frees port without stopping bridge', { timeout: 30000 }, async t => {
-  for (const host of ['0.0.0.0', '::', 'localhost', '192.168.1.1']) await assert.rejects(startMcpHttp({ host, port: 0 }), /loopback/);
+  for (const host of ['0.0.0.0', '::', '0:0:0:0:0:0:0:0', '192.168.1.1']) await assert.rejects(startMcpHttp({ host, port: 0 }), /MCP bearer token/);
+  for (const host of ['localhost', 'fe80::1%wlan0']) await assert.rejects(startMcpHttp({ host, port: 0, mcpToken: 'test' }), /numeric IP/);
+  for (const mcpToken of [' ', '\t', ' token', 'token ', 'a\nb', '中文']) await assert.rejects(startMcpHttp({ port: 0, mcpToken }), /token/);
   for (const port of [-1, 65536, 1.5]) await assert.rejects(startMcpHttp({ port }), /port/);
   await assert.rejects(startMcpHttp({ timeout: 0 }), /timeout/);
   const upstream = await fakeUpstream(t);
@@ -252,6 +254,51 @@ test('HTTP security, protocol validation, bounded bodies and stop frees port wit
   await once(abandoned, 'socket');
   abandoned.destroy();
   await replacement.stop();
+});
+
+test('wildcard MCP uses independent token, numeric IP Host and real standard HTTP client', { timeout: 20000 }, async t => {
+  const upstream = await fakeUpstream(t);
+  // The upstream token must never authorize non-loopback MCP on its own.
+  await assert.rejects(startMcpHttp({ host: '0.0.0.0', port: 0, token: 'bridge-only' }), /MCP bearer token/);
+  const { server, client, call } = await setup(t, { host: '0.0.0.0', url: upstream.url, token: 'bridge-only', mcpToken: 'wildcard-mcp-test' });
+  assert.equal(new URL(server.url).hostname, '127.0.0.1');
+  assert.equal(client.getServerVersion().name, 'autox-bridge');
+  assert.equal((await client.listTools()).tools.length, expectedTools.length);
+  assert.equal(value(await call('status')).started, true);
+  assert.equal(upstream.requests.at(-1).authorization, 'Bearer bridge-only');
+  const headers = { authorization: 'Bearer wildcard-mcp-test' };
+  assert.equal((await request(server.url)).status, 401);
+  assert.equal((await request(server.url, { headers: { authorization: 'Bearer wrong' } })).status, 401);
+  assert.equal((await request(server.url, { headers: { authorization: 'Bearer bridge-only' } })).status, 401);
+  for (const host of ['evil.test', 'localhost', `127.1:${new URL(server.url).port}`, `127.0.0.1:${Number(new URL(server.url).port) + 1}`, 'user@127.0.0.1:9319', '127.0.0.1:9319/path', '[::1]:9319', '0.0.0.0:9319']) {
+    assert.equal((await request(server.url, { headers: { ...headers, host } })).status, 403, host);
+  }
+  assert.equal((await request(server.url, { headers: { ...headers, origin: 'null' } })).status, 403);
+  assert.equal((await request(server.url, { headers: { ...headers, origin: 'https://example.com' } })).status, 403);
+  // A real secondary numeric Host with an official client proves wildcard is not tied to bind Host.
+  const numericClient = new Client({ name: 'numeric-host-test', version: '1' });
+  t.after(() => numericClient.close());
+  await numericClient.connect(new StreamableHTTPClientTransport(new URL(server.url), {
+    requestInit: { headers: { ...headers, host: `192.0.2.23:${new URL(server.url).port}` } },
+  }));
+  assert.equal((await numericClient.listTools()).tools.length, expectedTools.length);
+  assert.equal(value(await numericClient.callTool({ name: 'autox_devices', arguments: {} })).length, 0);
+  assert.equal(upstream.actions.length, 0);
+});
+
+test('IPv6 wildcard uses bracketed numeric Hosts and rejects IPv4/DNS authorities', { timeout: 15000 }, async t => {
+  let server;
+  try { server = await startMcpHttp({ host: '::', port: 0, mcpToken: 'ipv6-test' }); }
+  catch (error) { if (['EAFNOSUPPORT', 'EADDRNOTAVAIL'].includes(error.code)) { t.skip(`IPv6 not available: ${error.code}`); return; } throw error; }
+  t.after(() => server.stop());
+  const headers = { authorization: 'Bearer ipv6-test' };
+  assert.equal(new URL(server.url).hostname, '[::1]');
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
+  assert.equal((await request(server.url, { headers, body })).status, 200);
+  assert.equal((await request(server.url, { headers: { ...headers, host: `[2001:db8::1]:${new URL(server.url).port}` }, body })).status, 200);
+  for (const host of [`localhost:${new URL(server.url).port}`, `127.0.0.1:${new URL(server.url).port}`, `::1:${new URL(server.url).port}`, `[::]:${new URL(server.url).port}`, `[0:0:0:0:0:0:0:0]:${new URL(server.url).port}`]) {
+    assert.equal((await request(server.url, { headers: { ...headers, host }, body })).status, 403);
+  }
 });
 
 test('mcp CLI starts on ephemeral HTTP, SIGTERM cleans up only itself, help redacts token', { timeout: 30000 }, async t => {

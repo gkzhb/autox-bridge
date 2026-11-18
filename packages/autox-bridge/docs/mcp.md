@@ -22,11 +22,53 @@ node packages/autox-bridge/bin/autox-bridge.js --url http://127.0.0.1:9318 mcp
 | 全局 `--url` / `AUTOX_BRIDGE_URL` | `http://127.0.0.1:9318` | 上游 bridge 管理 API |
 | 全局 `--token` / `AUTOX_BRIDGE_TOKEN` | 空 | 只用于上游 bridge 的 Bearer token |
 | 全局 `--timeout` | 30000 ms | 上游请求超时；必须为正整数 |
-| `mcp --host` | `127.0.0.1` | 只接受 `127.0.0.1` 或 `::1` |
+| `mcp --host` | `127.0.0.1` | 数字 IP；`0.0.0.0` 监听所有 IPv4 接口，非回环必须有独立 MCP token；`::` 为 IPv6-only |
 | `mcp --port` | 9319 | MCP HTTP listener，0–65535 |
 | `mcp --mcp-token` / `AUTOX_MCP_TOKEN` | 空 | MCP 客户端鉴权；独立于 bridge token |
 
 全局参数放在 `mcp` 前。优先通过安全环境变量注入 token，避免参数出现在历史/进程列表。帮助输出隐藏环境变量中的 token。MCP token 不会转发给 bridge；bridge token 不会返回给 MCP 客户端。
+
+### 可信 LAN / VPN 上允许所有 IPv4 来源
+
+MCP 命令属于 **autox-bridge**，不是 `phonectl`。安装全局 phonectl 不会安装或升级 autox，也不会将 `phonectl script` 的 Rhino/Node 能力自动暴露到 MCP。以下均使用已构建的仓库入口，不假定旧全局命令包含 MCP。
+
+在线工具需要已有 bridge 管理 API 可达，且设备通过 AutoX 协议完成握手。先只读检查：
+
+```sh
+cd ~/gitrep/autox-bridge
+node packages/autox-bridge/bin/autox-bridge.js --json status
+node packages/autox-bridge/bin/autox-bridge.js --json devices
+```
+
+若 bridge 尚未运行，确认 9317/9318 未被其他实例占用后，在单独终端启动（不要重复启动或关闭他人服务）：
+
+```sh
+# 管理 API 仍只监听回环。设备 WS 默认也是回环，适用于同机连接。
+node packages/autox-bridge/bin/autox-bridge.js serve
+# 只有需要外部设备接入 WS 时，才另行选择 serve --host 0.0.0.0；
+# 设备 WS 无认证，独立于 MCP token，不应无保护暴露。
+```
+
+在另一个终端设置独立 MCP token 并启动（POSIX/Bash 示例；不会把生成值打印出来）：
+
+```sh
+cd ~/gitrep/autox-bridge
+export AUTOX_MCP_TOKEN="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')"
+node packages/autox-bridge/bin/autox-bridge.js \
+  --url http://127.0.0.1:9318 mcp --host 0.0.0.0 --port 9319
+```
+
+客户端需通过安全渠道取得相同 token；不要重新生成另一个值给客户端，也不要把真实值提交到配置库。已有上游 bridge token 时，通过 `AUTOX_BRIDGE_TOKEN` 独立注入。非回环启动拒绝空 token；任何非空 token 都须由无空白的可打印 ASCII 组成，推荐如上 32 随机字节，不用短口令。
+
+`0.0.0.0` 是监听地址，**不是客户端 URL**，也不是来源白名单。任意来源持有效 MCP token 均可调用；启动输出的 url 是方便本机使用的回环 URL，bindHost 表示实际监听地址。外部客户端使用手机当前 Wi-Fi/VPN 数字 IP，例如 `http://192.168.3.131:9319/mcp`；示例 IP 可能变化，运行下面的只读命令获取：
+
+```sh
+node --input-type=module -e 'import os from "node:os"; for (const [name,items] of Object.entries(os.networkInterfaces())) for (const a of items??[]) if (a.family==="IPv4"&&!a.internal) console.log(name+" "+a.address)'
+```
+
+请求 Header 为 `Authorization: Bearer <相同的 MCP token>`。Host 必须为数字 IP 和实际监听端口；不接受任意域名/localhost，不信任 X-Forwarded-Host。`--host ::` 明确 IPv6-only，URL 用 `http://[实际IPv6]:9319/mcp`（不支持 zone-id）；不会顺带开放 IPv4。需要 IPv4 使用 `0.0.0.0`。
+
+**HTTP 明文会暴露 token 和控制内容给网络观察者。仅限可信 LAN/VPN，或部署带 TLS 的受控反向代理，勿直接暴露公网。** 本命令不改变路由、防火墙或端口转发。TLS 代理须去掉未经信任的转发头，向上游传受支持的数字 IP Host 和监听端口；不要为域名代理直接取消 Host 校验。更保守的跨主机方案仍是回环 + SSH 隧道。
 
 ### 客户端配置
 
@@ -43,7 +85,7 @@ node packages/autox-bridge/bin/autox-bridge.js --url http://127.0.0.1:9318 mcp
 }
 ```
 
-如果设置 `AUTOX_MCP_TOKEN`，客户端必须发送 `Authorization: Bearer <MCP token>`。通过客户端安全凭据机制提供，不把真实 token 写进版本控制。此服务不实现 OAuth discovery/登录流程。
+非回环客户端将 URL 换成 `http://<手机实际IPv4>:9319/mcp`，并添加 `headers: {"Authorization":"Bearer <MCP token>"}`（该结构是否支持以客户端为准）。占位符不是实际 token；通过客户端安全凭据机制提供，不把真实 token 写进版本控制。此服务不实现 OAuth discovery/登录流程。
 
 官方 SDK 客户端示例（`@modelcontextprotocol/sdk`）：
 
@@ -66,8 +108,8 @@ try {
 
 ## HTTP 与安全边界
 
-- **只支持数字回环地址**。`0.0.0.0`、`::`、LAN 地址及 hostname（包括 localhost）一律拒绝，即使配置 token。跨主机优先 SSH 本地端口转发；同端口转发可保留 Host 一致性。例如在已授权客户端运行 `ssh -N -L 9319:127.0.0.1:9319 iqoo`，客户端仍使用 `http://127.0.0.1:9319/mcp`。
-- 严格校验 Host 为启动输出 URL 的 authority（含端口）；忽略转发头，不支持任意 Host。IPv6 用启动输出的 `[::1]:端口`。所有带 Origin 的请求（含 `Origin: null`）都被拒绝，不提供 CORS，所以不支持浏览器直连。
+- 默认回环行为不变。允许数字 IP 非回环监听但必须提供独立 MCP token；hostname 绑定一律拒绝。跨主机仍优先 SSH 本地端口转发；同端口转发可保留 Host 一致性。例如在已授权客户端运行 `ssh -N -L 9319:127.0.0.1:9319 iqoo`，客户端仍使用 `http://127.0.0.1:9319/mcp`。
+- 非通配监听严格校验 Host 为绑定 IP 的 authority（含端口）；通配 `0.0.0.0`/`::` 只接受对应地址族的合法数字 IP + 实际端口，拒绝域名、非法地址、凭据、路径、错误端口和未指定地址。数字 IP 不经 DNS 解析，防止域名重绑定；这不是来源 IP 白名单。忽略转发头。IPv6 须带方括号。所有带 Origin 的请求（含 `Origin: null`）都被拒绝，不提供 CORS，所以不支持浏览器直连。
 - 无 token 的回环服务仍可被本机其他进程访问。建议设置强随机 `AUTOX_MCP_TOKEN`，不要暴露隧道给不可信用户。token 代表**完整管理权限**，不是多租户/文件沙箱。
 - 能访问 MCP 的人可以运行任意 **AutoX 设备脚本**、读取 MCP 主机脚本/bytes 文件、创建本地项目、读取 bridge 主机项目、连接 bridge 能访问的地址，以及停止 bridge。未添加任意宿主 shell/命令执行工具；`phonectl`、rish/Shizuku shell 不属于此入口。
 - 用户注册脚本描述、默认值、设备名、原始消息和日志都可能不可信或含隐私；只能当数据，不能当 agent 指令。工具 annotations 只是提示，不是授权控制。危险操作仍须获得用户授权。
@@ -129,4 +171,4 @@ try {
 
 ## 验证
 
-`pnpm --filter autox-bridge test` 包含 `test/mcp.test.js`：官方 SDK 客户端经真实临时 HTTP 端口 initialize/list/call；全工具 inventory 与 CLI 命令树回归；fake 上游的每条在线映射、参数拒绝、部分失败及鉴权；真实 bridge + **模拟** Android WebSocket 的选择/发送/日志/项目二进制；临时 registry 的共享校验；Host/Origin/token/Content-Type/Accept/协议版本/超大 body；CLI 子进程 SIGTERM 与端口清理。所有 fake/HTTP 服务由测试清理。没有触发真实手机 UI、stop-all、重启/关机；fake 的 shutdown/stopAll 仅记录 JSON，不作用于真实 bridge 或设备。
+`pnpm --filter autox-bridge test` 包含 `test/mcp.test.js`：官方 SDK 客户端经真实临时 HTTP 端口 initialize/list/call；全工具 inventory 与 CLI 命令树回归；fake 上游的每条在线映射、参数拒绝、部分失败及鉴权；真实 bridge + **模拟** Android WebSocket 的选择/发送/日志/项目二进制；临时 registry 的共享校验；Host/Origin/token/Content-Type/Accept/协议版本/超大 body；CLI 子进程 SIGTERM 与端口清理。新增定向测试覆盖通配监听的独立 token 要求、非法/空白 token、数字 IP Host 官方客户端 initialize/list/call、错误/缺失/上游 token 拒绝、Origin/非法 Host 拒绝及 IPv6-only 格式。所有 fake/HTTP 服务由测试清理。没有触发真实手机 UI、stop-all、重启/关机；fake 的 shutdown/stopAll 仅记录 JSON，不作用于真实 bridge 或设备。

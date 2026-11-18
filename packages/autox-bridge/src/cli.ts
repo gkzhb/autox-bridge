@@ -84,7 +84,7 @@ export function buildProgram() {
       }
     });
   program.command('mcp').description('Serve stateless MCP Streamable HTTP at /mcp; does not start/stop bridge')
-    .option('--host <address>', 'MCP bind address (numeric loopback only)', '127.0.0.1')
+    .option('--host <address>', 'MCP numeric bind IP (non-loopback requires AUTOX_MCP_TOKEN)', '127.0.0.1')
     .option('--port <port>', 'MCP HTTP port', integer, 9319)
     .addOption(new Option('--mcp-token <token>', 'MCP bearer token (prefer AUTOX_MCP_TOKEN; distinct from bridge token)').default(process.env.AUTOX_MCP_TOKEN ?? '', '[redacted]'))
     .action(async (options: { host: string; port: number; mcpToken: string }) => {
@@ -94,7 +94,11 @@ export function buildProgram() {
       const stopped = new Promise<void>(resolve => { resolveStop = resolve; });
       const stop = () => { void server.stop().catch(error => { console.error(errorMessage(error)); process.exitCode = 1; }).finally(resolveStop); };
       process.once('SIGINT', stop); process.once('SIGTERM', stop);
-      try { print({ transport: 'streamable-http', url: server.url, stateless: true }); await stopped; }
+      try {
+        print({ transport: 'streamable-http', url: server.url, bindHost: options.host, stateless: true });
+        if (!['127.0.0.1', '::1'].includes(options.host)) console.error('WARNING: MCP grants full bridge administration over plaintext HTTP. Use only trusted LAN/VPN or a TLS reverse proxy; clients must use a numeric IP URL and the MCP bearer token.');
+        await stopped;
+      }
       finally {
         await server.stop();
         process.removeListener('SIGINT', stop); process.removeListener('SIGTERM', stop);

@@ -1,5 +1,5 @@
 import http from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { isIP, type AddressInfo } from 'node:net';
 import { timingSafeEqual } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -145,20 +145,38 @@ export function createMcpServer(client = new BridgeClient()): McpServer {
 export interface McpHttpOptions extends BridgeClientOptions {
   host?: string;
   port?: number;
-  /** Distinct from the upstream bridge token. Only loopback listening is supported. */
+  /** Distinct from the upstream bridge token. Required for non-loopback listening. */
   mcpToken?: string;
 }
 export interface McpHttpServer { url: string; stop(): Promise<void> }
 
-/** Start an independent, loopback-only, stateless MCP Streamable HTTP frontend. Never starts/stops the upstream bridge. */
+/** Only canonical numeric IP authorities, never DNS names, credentials, paths or forwarded headers. */
+function numericAuthority(value: string | undefined, port: number, family: number): boolean {
+  if (!value) return false;
+  const match = /^(?:\[([0-9a-fA-F:]+)\]|([0-9.]+)):(\d+)$/.exec(value);
+  if (!match || match[3] !== String(port)) return false;
+  const address = match[1] ?? match[2];
+  if (isIP(address) !== family) return false;
+  const canonical = family === 6 ? new URL(`http://[${address}]`).hostname : address;
+  return canonical !== '0.0.0.0' && canonical !== '[::]';
+}
+
+/** Start an independent stateless MCP frontend. Non-loopback requires its own bearer token. */
 export async function startMcpHttp({ host = '127.0.0.1', port = 9319, mcpToken = '', ...clientOptions }: McpHttpOptions = {}): Promise<McpHttpServer> {
-  if (!['127.0.0.1', '::1'].includes(host)) throw new Error('MCP supports only numeric loopback hosts (127.0.0.1 or ::1); use an SSH tunnel for remote access');
+  const family = isIP(host);
+  if (!family || host.includes('%')) throw new Error('MCP host must be a numeric IP address without a zone-id, not a hostname');
+  const canonicalHost = family === 6 ? new URL(`http://[${host}]`).hostname : host;
+  const loopback = canonicalHost === '127.0.0.1' || canonicalHost === '[::1]';
+  const wildcard = canonicalHost === '0.0.0.0' || canonicalHost === '[::]';
+  if (typeof mcpToken !== 'string' || (mcpToken !== '' && !/^[\x21-\x7e]+$/.test(mcpToken))) throw new Error('MCP token must contain non-whitespace printable ASCII only');
+  if (!loopback && !mcpToken) throw new Error('Non-loopback MCP binding requires an independent MCP bearer token (AUTOX_MCP_TOKEN)');
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid MCP port');
   if (clientOptions.timeout !== undefined && (!Number.isSafeInteger(clientOptions.timeout) || clientOptions.timeout <= 0)) throw new Error('MCP upstream timeout must be a positive integer');
   const client = new BridgeClient(clientOptions);
   const active = new Set<McpServer>();
   let stopping = false;
   let authority = '';
+  let listenPort = port;
   const jsonError = (res: http.ServerResponse, status: number, message: string, code = -32000) => {
     if (res.headersSent || res.destroyed) return;
     res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
@@ -167,8 +185,10 @@ export async function startMcpHttp({ host = '127.0.0.1', port = 9319, mcpToken =
   const handle = async (req: http.IncomingMessage, res: http.ServerResponse) => {
     res.setHeader('x-content-type-options', 'nosniff');
     res.setHeader('cache-control', 'no-store');
-    // Reject all browser Origins, including "null". Exact authority check blocks DNS rebinding.
-    if (req.headers.origin !== undefined || req.headers.host !== authority) return jsonError(res, 403, 'Origin or Host rejected');
+    // Wildcard listeners accept only numeric IP Host authorities of the bound family.
+    // DNS names (including localhost) cannot rebind; all browser Origins remain denied.
+    const hostAllowed = wildcard ? numericAuthority(req.headers.host, listenPort, family) : req.headers.host === authority;
+    if (req.headers.origin !== undefined || !hostAllowed) return jsonError(res, 403, 'Origin or Host rejected');
     if (mcpToken) {
       const supplied = Buffer.from(req.headers.authorization ?? '');
       const expected = Buffer.from(`Bearer ${mcpToken}`);
@@ -231,10 +251,13 @@ export async function startMcpHttp({ host = '127.0.0.1', port = 9319, mcpToken =
     const failed = (error: Error) => { httpServer.off('listening', ready); reject(error); };
     const ready = () => { httpServer.off('error', failed); resolve(); };
     httpServer.once('error', failed); httpServer.once('listening', ready);
-    httpServer.listen(port, host);
+    httpServer.listen({ port, host, ...(family === 6 ? { ipv6Only: true } : {}) });
   });
   const address = httpServer.address() as AddressInfo;
-  authority = `${host.includes(':') ? `[${host}]` : host}:${address.port}`;
+  listenPort = address.port;
+  authority = `${canonicalHost}:${address.port}`;
+  // A wildcard is a bind address, not a client destination. Return a usable local URL.
+  if (wildcard) authority = `${family === 6 ? '[::1]' : '127.0.0.1'}:${address.port}`;
   let stopPromise: Promise<void> | undefined;
   return { url: `http://${authority}/mcp`, stop() {
     if (stopPromise) return stopPromise;
